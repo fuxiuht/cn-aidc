@@ -27,7 +27,7 @@
           <% } %>
           <h1><%= article.title %></h1>
           <div class="article-meta-bar">
-            <time>发布时间：<%= (article.created_at || '').slice(0, 16).replace('T', ' ') %></time>
+            <time>发布时间：<%= publishTime(article, 16) %></time>
             <span class="meta-sep">|</span>
             <span class="meta-views"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg> 阅读 <%= article.views || 0 %></span>
             <% if (article.tags) { %>
@@ -83,7 +83,7 @@
                   <div class="related-cover" style="background-image:url('<%= r.cover_image || '' %>')"></div>
                   <div class="related-info">
                     <span class="related-title"><%= r.title %></span>
-                    <time><%= (r.created_at || '').slice(0, 10) %></time>
+                    <time><%= publishTime(r) %></time>
                   </div>
                 </a>
               <% }) %>
@@ -117,7 +117,7 @@
   "@context": "https://schema.org",
   "@type": "Article",
   "headline": "<%= article.title.replace(/"/g, '\\\"') %>",
-  "datePublished": "<%= article.created_at %>",
+  "datePublished": "<%= publishTime(article, 19) %>",
   "dateModified": "<%= article.updated_at || article.created_at %>",
   "author": { "@type": "Organization", "name": "CN-AIDC智算之心" },
   "publisher": { "@type": "Organization", "name": "CN-AIDC智算之心" }

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 
-// In-memory store for Vercel (resets on each request - use KV/Postgres for persistence)
+// 内容数据保存在进程内存中（不是 SQLite，也不是对象存储）。
+// 图片由 Multer 写到 public/uploads。published_at 使用北京时间（UTC+8）墙上时钟。
 const store = {
   categories: [
     { id: 1, name: '行业资讯', description: 'AIDC行业最新动态与市场分析', sort_order: 1, created_at: '2026-04-01 00:00:00' },
@@ -24,6 +25,165 @@ const store = {
   guests: []
 };
 
+// 历史数据没有 published_at 时，沿用 created_at（北京时间墙上时钟）。
+store.articles.forEach((article) => {
+  if (!article.published_at) article.published_at = article.created_at || '';
+});
+
+function nowUtc8String() {
+  const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function toDatetimeLocal(value) {
+  const match = String(value || '').trim().replace(' ', 'T').match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+  return match ? match[1] : '';
+}
+
+function publishTimeOf(article) {
+  if (!article) return '';
+  return article.published_at || article.created_at || '';
+}
+
+function parsePublishedAt(input) {
+  if (input == null) return '';
+  const match = String(input).trim().replace('T', ' ').match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return '';
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6] || '0');
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return '';
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${match[1]}-${match[2]}-${match[3]} ${pad(hour)}:${pad(minute)}:${pad(second)}`;
+}
+
+function normalizeCategoryId(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeArticle(article) {
+  if (!article) return null;
+  const category = store.categories.find((item) => String(item.id) === String(article.category_id));
+  return {
+    ...article,
+    published_at: article.published_at || article.created_at || '',
+    category_name: category ? category.name : (article.category_name || null)
+  };
+}
+
+function likeMatch(value, pattern) {
+  const text = String(value || '');
+  const source = String(pattern ?? '');
+  const escaped = source.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.');
+  return new RegExp(`^${escaped}$`, 'i').test(text);
+}
+
+function consumeArticleParams(sql, params, rows) {
+  let where = sql.toLowerCase();
+  const rest = params.slice();
+
+  if (/title\s+like\s+\?/.test(where) && /summary\s+like\s+\?/.test(where) && /tags\s+like\s+\?/.test(where)) {
+    const titleLike = rest.shift();
+    const summaryLike = rest.shift();
+    const tagsLike = rest.shift();
+    rows = rows.filter((article) => likeMatch(article.title, titleLike) || likeMatch(article.summary, summaryLike) || likeMatch(article.tags, tagsLike));
+    where = where
+      .replace(/(?:[a-z]+\.)?title\s+like\s+\?/, 'title like done')
+      .replace(/(?:[a-z]+\.)?summary\s+like\s+\?/, 'summary like done')
+      .replace(/(?:[a-z]+\.)?tags\s+like\s+\?/, 'tags like done');
+  }
+
+  const tokenRe = /(?:[a-z]+\.)?category_id\s*=\s*\?|(?:[a-z]+\.)?id\s*!=\s*\?|(?:[a-z]+\.)?published_at\s*>\s*\?|(?:[a-z]+\.)?published_at\s*<\s*\?|(?:[a-z]+\.)?created_at\s*>\s*\?|(?:[a-z]+\.)?created_at\s*<\s*\?|(?:[a-z]+\.)?tags\s+like\s+\?/g;
+  let token;
+  while ((token = tokenRe.exec(where))) {
+    const kind = token[0];
+    const value = rest.shift();
+    if (/category_id/.test(kind)) {
+      rows = rows.filter((article) => String(article.category_id) === String(value));
+    } else if (/id\s*!=/.test(kind)) {
+      rows = rows.filter((article) => String(article.id) !== String(value));
+    } else if (/>/.test(kind)) {
+      rows = rows.filter((article) => publishTimeOf(article) > String(value || ''));
+    } else if (/</.test(kind)) {
+      rows = rows.filter((article) => publishTimeOf(article) < String(value || ''));
+    } else if (/tags\s+like/.test(kind)) {
+      rows = rows.filter((article) => likeMatch(article.tags, value));
+    }
+  }
+
+  return { rows, rest };
+}
+
+function sortArticles(rows, sql) {
+  const orderIdx = sql.toLowerCase().indexOf('order by');
+  const out = rows.slice();
+  if (orderIdx === -1) return out;
+  const order = sql.toLowerCase().slice(orderIdx);
+  if (order.includes('views')) {
+    out.sort((a, b) => (b.views || 0) - (a.views || 0) || b.id - a.id);
+    return out;
+  }
+  if (order.includes('updated_at')) {
+    const desc = order.includes('desc');
+    out.sort((a, b) => {
+      const cmp = String(a.updated_at || '').localeCompare(String(b.updated_at || ''));
+      return (desc ? -cmp : cmp) || (desc ? b.id - a.id : a.id - b.id);
+    });
+    return out;
+  }
+  if (order.includes('published_at') || order.includes('created_at')) {
+    const desc = order.includes('desc');
+    out.sort((a, b) => {
+      const cmp = publishTimeOf(a).localeCompare(publishTimeOf(b));
+      return (desc ? -cmp : cmp) || (desc ? b.id - a.id : a.id - b.id);
+    });
+  }
+  return out;
+}
+
+function applyLimit(sql, rows, rest) {
+  const text = sql.toLowerCase();
+  if (/limit\s+\?/.test(text)) {
+    const limit = Number(rest.shift());
+    const offset = /offset\s+\?/.test(text) ? (Number(rest.shift()) || 0) : 0;
+    const size = Number.isFinite(limit) ? limit : rows.length;
+    return rows.slice(offset, offset + size);
+  }
+  const literal = text.match(/limit\s+(\d+)/);
+  if (literal) return rows.slice(0, parseInt(literal[1], 10));
+  return rows;
+}
+
+function articleQueryAll(sql, params) {
+  const text = sql.toLowerCase();
+  let rows = store.articles.map(normalizeArticle);
+  if (text.includes("status = 'published'") || text.includes("status='published'")) {
+    rows = rows.filter((article) => article.status === 'published');
+  }
+  if (text.includes('is_featured = 1') || text.includes('is_featured=1')) {
+    rows = rows.filter((article) => Number(article.is_featured) === 1);
+  }
+  if (text.includes("tags != ''")) {
+    rows = rows.filter((article) => String(article.tags || '').trim() !== '');
+  }
+  const consumed = consumeArticleParams(sql, params, rows);
+  return applyLimit(sql, sortArticles(consumed.rows, sql), consumed.rest);
+}
+
+function isArticleLookupById(sql) {
+  const text = sql.toLowerCase();
+  if (!text.includes('from articles')) return false;
+  if (/id\s*!=/.test(text)) return false;
+  return /where\s+(?:[a-z]+\.)?id\s*=/.test(text);
+}
+
 // Create a simple SQL-like query interface
 function createQuery(sql) {
   const lowerSql = sql.toLowerCase().trim();
@@ -39,28 +199,7 @@ function createQuery(sql) {
           return store.categories;
         }
         if (lowerSql.includes('from articles')) {
-          let result = [...store.articles];
-          if (lowerSql.includes("status='published'")) {
-            result = result.filter(a => a.status === 'published');
-          }
-          if (lowerSql.includes('order by created_at desc')) {
-            result.sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-          }
-          if (lowerSql.includes('order by views desc')) {
-            result.sort((a, b) => b.views - a.views);
-          }
-          if (lowerSql.includes('is_featured = 1')) {
-            result = result.filter(a => a.is_featured === 1);
-          }
-          if (lowerSql.includes('limit')) {
-            const match = lowerSql.match(/limit\s+(\d+)/);
-            if (match) result = result.slice(0, parseInt(match[1]));
-          }
-          if (params.length >= 2) {
-            const [limit, offset] = params;
-            result = result.slice(offset || 0, (offset || 0) + limit);
-          }
-          return result;
+          return articleQueryAll(sql, params);
         }
         if (lowerSql.includes('from banners')) {
           return store.banners;
@@ -78,24 +217,28 @@ function createQuery(sql) {
       return [];
     },
     get: (...params) => {
-      const id = params[0];
-      if (lowerSql.includes('from categories where id')) {
-        return store.categories.find(c => c.id === id) || null;
-      }
-      if (lowerSql.includes('from articles where id')) {
-        return store.articles.find(a => a.id === id) || null;
-      }
-      if (lowerSql.includes('from admin_users where username')) {
-        return store.adminUsers.find(u => u.username === id) || null;
-      }
       if (lowerSql.includes('count(*)')) {
         if (lowerSql.includes('categories')) return { count: store.categories.length };
-        if (lowerSql.includes('articles') && lowerSql.includes("status='published'")) {
-          return { count: store.articles.filter(a => a.status === 'published').length };
-        }
-        if (lowerSql.includes('articles')) return { count: store.articles.length };
+        if (lowerSql.includes('articles')) return { count: articleQueryAll(sql, params).length };
         if (lowerSql.includes('admin_users')) return { count: store.adminUsers.length };
         if (lowerSql.includes('guests')) return { count: store.guests.length };
+      }
+      if (lowerSql.includes('from categories where id')) {
+        return store.categories.find((item) => String(item.id) === String(params[0])) || null;
+      }
+      if (isArticleLookupById(sql)) {
+        const found = store.articles.find((item) => String(item.id) === String(params[0]));
+        return normalizeArticle(found);
+      }
+      if (lowerSql.includes('from articles')) {
+        return articleQueryAll(sql, params)[0] || null;
+      }
+      if (lowerSql.includes('from admin_users where username')) {
+        const [username, passwordHash] = params;
+        return store.adminUsers.find((user) => user.username === username && (!passwordHash || user.password_hash === passwordHash)) || null;
+      }
+      if (lowerSql.includes('from banners where id')) {
+        return store.banners.find((item) => String(item.id) === String(params[0])) || null;
       }
       return null;
     },
@@ -112,9 +255,53 @@ function createQuery(sql) {
         return { changes: 1 };
       }
       if (lowerSql.includes('update articles set views')) {
-        const article = store.articles.find(a => a.id === params[0]);
-        if (article) article.views++;
+        const article = store.articles.find((item) => String(item.id) === String(params[0]));
+        if (article) article.views = (article.views || 0) + 1;
+        return { changes: article ? 1 : 0 };
+      }
+      if (lowerSql.includes('insert into articles')) {
+        const [title, content, summary, cover_image, category_id, status, tags, is_featured, is_hot, published_at] = params;
+        const now = nowUtc8String();
+        const id = store.articles.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
+        store.articles.push({
+          id,
+          title: title || '',
+          content: content || '',
+          summary: summary || '',
+          cover_image: cover_image || '',
+          category_id: normalizeCategoryId(category_id),
+          status: status || 'draft',
+          tags: tags || '',
+          is_featured: is_featured ? 1 : 0,
+          is_hot: is_hot ? 1 : 0,
+          views: 0,
+          published_at: parsePublishedAt(published_at) || now,
+          created_at: now,
+          updated_at: now
+        });
+        return { changes: 1, lastInsertRowid: id };
+      }
+      if (lowerSql.includes('update articles set')) {
+        const [title, content, summary, cover_image, category_id, status, tags, is_featured, is_hot, published_at, id] = params;
+        const article = store.articles.find((item) => String(item.id) === String(id));
+        if (!article) return { changes: 0 };
+        article.title = title ?? '';
+        article.content = content ?? '';
+        article.summary = summary ?? '';
+        article.cover_image = cover_image ?? '';
+        article.category_id = normalizeCategoryId(category_id);
+        article.status = status || article.status || 'draft';
+        article.tags = tags || '';
+        article.is_featured = is_featured ? 1 : 0;
+        article.is_hot = is_hot ? 1 : 0;
+        article.published_at = parsePublishedAt(published_at) || article.published_at || article.created_at || nowUtc8String();
+        article.updated_at = nowUtc8String();
         return { changes: 1 };
+      }
+      if (lowerSql.includes('delete from articles')) {
+        const before = store.articles.length;
+        store.articles = store.articles.filter((item) => String(item.id) !== String(params[0]));
+        return { changes: before - store.articles.length };
       }
       return { changes: 0 };
     }
@@ -129,4 +316,12 @@ function hashPassword(password) {
   return crypto.createHash('sha256').update(password).digest('hex');
 }
 
-module.exports = { db, hashPassword };
+module.exports = {
+  db,
+  hashPassword,
+  nowUtc8String,
+  toDatetimeLocal,
+  parsePublishedAt,
+  publishTimeOf,
+  store
+};

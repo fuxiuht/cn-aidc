@@ -35,6 +35,12 @@
       </div>
     </div>
 
+    <div class="form-group">
+      <label for="published_at">发布时间</label>
+      <input type="datetime-local" id="published_at" name="published_at" class="input-datetime" value="<%= publishedAtValue %>" required step="60">
+      <p class="form-hint">北京时间（UTC+8）。新建时默认当前时间，可手动修改；前台列表、分类和搜索按此时间倒序展示。创建时间仍单独记录，不会被这里改掉。</p>
+    </div>
+
     <div class="form-row">
       <div class="form-group">
         <label>标签（多个标签用逗号分隔）</label>

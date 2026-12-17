@@ -32,7 +32,7 @@
                   <h3><%= a.title %></h3>
                   <p class="card-summary"><%= a.summary || '' %></p>
                   <div class="card-meta">
-                    <time><%= (a.created_at || '').slice(0, 10) %></time>
+                    <time><%= publishTime(a) %></time>
                     <span class="card-views"><%= a.views || 0 %> 阅读</span>
                   </div>
                 </div>
