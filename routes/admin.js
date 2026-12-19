@@ -1,11 +1,15 @@
 const express = require('express');
+const fs = require('fs');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
-const { db, hashPassword } = require('../db');
+const { db, hashPassword, nowUtc8String, parsePublishedAt, toDatetimeLocal } = require('../db');
+
+const uploadDir = path.join(__dirname, '../public/uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
 
 const storage = multer.diskStorage({
-  destination: path.join(__dirname, '../public/uploads'),
+  destination: uploadDir,
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname);
     cb(null, Date.now() + '-' + Math.round(Math.random() * 1e6) + ext);
@@ -44,7 +48,7 @@ router.get('/', requireAuth, (req, res) => {
   const totalArticles = db.prepare('SELECT COUNT(*) as count FROM articles').get().count;
   const publishedArticles = db.prepare("SELECT COUNT(*) as count FROM articles WHERE status='published'").get().count;
   const totalCategories = db.prepare('SELECT COUNT(*) as count FROM categories').get().count;
-  const recentArticles = db.prepare('SELECT * FROM articles ORDER BY created_at DESC LIMIT 5').all();
+  const recentArticles = db.prepare('SELECT * FROM articles ORDER BY published_at DESC LIMIT 5').all();
   res.render('admin/dashboard', { totalArticles, publishedArticles, totalCategories, recentArticles, adminName: req.session.adminName });
 });
 
@@ -53,20 +57,31 @@ router.get('/articles', requireAuth, (req, res) => {
     SELECT a.*, c.name as category_name
     FROM articles a
     LEFT JOIN categories c ON a.category_id = c.id
-    ORDER BY a.created_at DESC
+    ORDER BY a.published_at DESC
   `).all();
   res.render('admin/articles', { articles, adminName: req.session.adminName });
 });
 
 router.get('/articles/new', requireAuth, (req, res) => {
   const categories = db.prepare('SELECT * FROM categories ORDER BY sort_order').all();
-  res.render('admin/article-edit', { article: null, categories, adminName: req.session.adminName });
+  res.render('admin/article-edit', {
+    article: null,
+    categories,
+    adminName: req.session.adminName,
+    publishedAtValue: toDatetimeLocal(nowUtc8String())
+  });
 });
 
 router.get('/articles/edit/:id', requireAuth, (req, res) => {
   const article = db.prepare('SELECT * FROM articles WHERE id = ?').get(req.params.id);
+  if (!article) return res.redirect('/admin/articles');
   const categories = db.prepare('SELECT * FROM categories ORDER BY sort_order').all();
-  res.render('admin/article-edit', { article, categories, adminName: req.session.adminName });
+  res.render('admin/article-edit', {
+    article,
+    categories,
+    adminName: req.session.adminName,
+    publishedAtValue: toDatetimeLocal(article.published_at || article.created_at || nowUtc8String())
+  });
 });
 
 router.post('/articles/save', requireAuth, upload.single('cover'), (req, res) => {
@@ -74,13 +89,17 @@ router.post('/articles/save', requireAuth, upload.single('cover'), (req, res) =>
   const cover_image = req.file ? '/uploads/' + req.file.filename : (req.body.existing_cover || '');
   const is_featured = req.body.is_featured ? 1 : 0;
   const is_hot = req.body.is_hot ? 1 : 0;
+  let publishedAt = parsePublishedAt(req.body.published_at);
 
   if (id) {
-    db.prepare(`UPDATE articles SET title=?, content=?, summary=?, cover_image=?, category_id=?, status=?, tags=?, is_featured=?, is_hot=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-      .run(title, content, summary, cover_image, category_id || null, status, tags || '', is_featured, is_hot, id);
+    const existing = db.prepare('SELECT * FROM articles WHERE id = ?').get(id);
+    if (!publishedAt) publishedAt = (existing && (existing.published_at || existing.created_at)) || nowUtc8String();
+    db.prepare(`UPDATE articles SET title=?, content=?, summary=?, cover_image=?, category_id=?, status=?, tags=?, is_featured=?, is_hot=?, published_at=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+      .run(title, content, summary, cover_image, category_id || null, status, tags || '', is_featured, is_hot, publishedAt, id);
   } else {
-    db.prepare(`INSERT INTO articles (title, content, summary, cover_image, category_id, status, tags, is_featured, is_hot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(title, content, summary, cover_image, category_id || null, status, tags || '', is_featured, is_hot);
+    if (!publishedAt) publishedAt = nowUtc8String();
+    db.prepare(`INSERT INTO articles (title, content, summary, cover_image, category_id, status, tags, is_featured, is_hot, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(title, content, summary, cover_image, category_id || null, status, tags || '', is_featured, is_hot, publishedAt);
   }
   res.redirect('/admin/articles');
 });

@@ -40,7 +40,7 @@ router.get('/', (req, res) => {
     FROM articles a
     LEFT JOIN categories c ON a.category_id = c.id
     WHERE a.status = 'published'
-    ORDER BY a.created_at DESC
+    ORDER BY a.published_at DESC
     LIMIT ? OFFSET ?
   `).all(PER_PAGE, offset);
 
@@ -49,7 +49,7 @@ router.get('/', (req, res) => {
     FROM articles a
     LEFT JOIN categories c ON a.category_id = c.id
     WHERE a.status = 'published' AND a.is_featured = 1
-    ORDER BY a.created_at DESC LIMIT 5
+    ORDER BY a.published_at DESC LIMIT 5
   `).all();
 
   const banners = db.prepare("SELECT * FROM banners WHERE is_active = 1 ORDER BY sort_order, id DESC").all();
@@ -61,9 +61,9 @@ router.get('/', (req, res) => {
   const categoryArticles = categories.map(cat => ({
     ...cat,
     articles: db.prepare(`
-      SELECT a.id, a.title, a.summary, a.cover_image, a.created_at, a.views
+      SELECT a.id, a.title, a.summary, a.cover_image, a.created_at, a.published_at, a.views
       FROM articles a WHERE a.category_id = ? AND a.status = 'published'
-      ORDER BY a.created_at DESC LIMIT 4
+      ORDER BY a.published_at DESC LIMIT 4
     `).all(cat.id)
   })).filter(c => c.articles.length > 0);
 
@@ -86,22 +86,23 @@ router.get('/article/:id', (req, res) => {
   article.views += 1;
 
   const related = db.prepare(`
-    SELECT id, title, cover_image, created_at, views FROM articles
+    SELECT id, title, cover_image, created_at, published_at, views FROM articles
     WHERE category_id = ? AND id != ? AND status = 'published'
-    ORDER BY created_at DESC LIMIT 5
+    ORDER BY published_at DESC LIMIT 5
   `).all(article.category_id, article.id);
 
+  const publishedAt = article.published_at || article.created_at;
   const prevArticle = db.prepare(`
     SELECT id, title FROM articles
-    WHERE status = 'published' AND created_at > ? AND id != ?
-    ORDER BY created_at ASC LIMIT 1
-  `).get(article.created_at, article.id);
+    WHERE status = 'published' AND published_at > ? AND id != ?
+    ORDER BY published_at ASC LIMIT 1
+  `).get(publishedAt, article.id);
 
   const nextArticle = db.prepare(`
     SELECT id, title FROM articles
-    WHERE status = 'published' AND created_at < ? AND id != ?
-    ORDER BY created_at DESC LIMIT 1
-  `).get(article.created_at, article.id);
+    WHERE status = 'published' AND published_at < ? AND id != ?
+    ORDER BY published_at DESC LIMIT 1
+  `).get(publishedAt, article.id);
 
   const hotArticles = getHotArticles();
   const categories = getCategories();
@@ -123,7 +124,7 @@ router.get('/category/:id', (req, res) => {
     FROM articles a
     LEFT JOIN categories c ON a.category_id = c.id
     WHERE a.category_id = ? AND a.status = 'published'
-    ORDER BY a.created_at DESC
+    ORDER BY a.published_at DESC
     LIMIT ? OFFSET ?
   `).all(req.params.id, PER_PAGE, offset);
 
@@ -151,7 +152,7 @@ router.get('/search', (req, res) => {
       FROM articles a
       LEFT JOIN categories c ON a.category_id = c.id
       WHERE a.status = 'published' AND (a.title LIKE ? OR a.summary LIKE ? OR a.tags LIKE ?)
-      ORDER BY a.created_at DESC
+      ORDER BY a.published_at DESC
       LIMIT ? OFFSET ?
     `).all(like, like, like, PER_PAGE, offset);
   }
@@ -175,7 +176,7 @@ router.get('/tag/:name', (req, res) => {
     FROM articles a
     LEFT JOIN categories c ON a.category_id = c.id
     WHERE a.status = 'published' AND a.tags LIKE ?
-    ORDER BY a.created_at DESC
+    ORDER BY a.published_at DESC
     LIMIT ? OFFSET ?
   `).all(like, PER_PAGE, offset);
 

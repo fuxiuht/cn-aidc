@@ -19,6 +19,11 @@ app.use(session({
   cookie: { maxAge: 24 * 60 * 60 * 1000 }
 }));
 
+app.locals.publishTime = function publishTime(item, len) {
+  const raw = (item && (item.published_at || item.created_at)) || '';
+  return String(raw).replace('T', ' ').slice(0, len || 10);
+};
+
 app.use((req, res, next) => {
   res.locals.currentPath = req.path;
   next();
