@@ -112,25 +112,25 @@ ADT-AIDC智算之心 门户网站已启动
   │
   ├── 前台页面 ──→ Express 路由 (routes/index.js)
   │                    │
-  │                    ├── 查询 SQLite (db.js)
+  │                    ├── 查询 Neon Postgres / 本地内存回退 (db.js)
   │                    └── 渲染 EJS 模板 (views/*.ejs)
   │
   └── 后台页面 ──→ Express 路由 (routes/admin.js)
                        │
                        ├── Session 鉴权中间件
-                       ├── Multer 文件上传
-                       ├── 查询/写入 SQLite
+                       ├── Multer 文件上传（Vercel Blob 或本地 uploads）
+                       ├── 查询/写入 Neon Postgres / 本地内存回退
                        └── 渲染 EJS 模板 (views/admin/*.ejs)
 ```
 
 | 组件 | 技术 |
 |------|------|
-| 服务器 | Node.js + Express |
-| 数据库 | SQLite (better-sqlite3) |
+| 服务器 | Node.js + Express（Vercel Serverless） |
+| 数据库 | Neon Postgres（`DATABASE_URL` / `POSTGRES_URL`）；未配置时回退内存 |
 | 模板引擎 | EJS |
 | 富文本编辑器 | Quill.js (CDN) |
-| 文件上传 | Multer |
-| 会话管理 | express-session |
+| 文件上传 | Multer + Vercel Blob（`BLOB_READ_WRITE_TOKEN`）；未配置时写入 `public/uploads` |
+| 会话管理 | express-session；Postgres 模式下 session 写入 `sessions` 表 |
 
 ### 数据库表结构
 
@@ -140,9 +140,10 @@ articles
 ├── title (标题)
 ├── content (HTML正文)
 ├── summary (摘要)
-├── cover_image (封面路径)
+├── cover_image (封面路径或 Blob URL)
 ├── category_id (分类外键)
 ├── status (draft/published)
+├── published_at (北京时间发布时间)
 ├── created_at
 └── updated_at
 
@@ -210,7 +211,7 @@ zhisuan/
 
 ### 修改管理员密码
 
-编辑 `db.js`，找到 `hashPassword('admin123')` 改为你想要的密码，然后删除 `data.db` 重启服务即可重建数据库。
+默认种子管理员写在 `lib/seed-data.js`。线上库只会在 `admin_users` 为空时写入默认账号，已有账号不会被覆盖。修改线上密码需要直接更新数据库中的 `password_hash`。
 
 ### 更换端口
 
@@ -218,4 +219,4 @@ zhisuan/
 
 ### 重置数据
 
-删除 `data.db` 文件后重启服务，数据库会自动重建并注入种子数据。
+本地未配置 `DATABASE_URL` 时，重启进程即回到内存种子数据。线上 Neon 库只会在对应表为空时写入种子，不会覆盖已有数据。
