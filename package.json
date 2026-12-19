@@ -5,9 +5,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --check db.js && node --check server.js && node --check routes/admin.js && node --check routes/index.js && node --test"
+    "test": "node --check db.js && node --check server.js && node --check routes/admin.js && node --check routes/index.js && node --check lib/postgres-db.js && node --check lib/memory-db.js && node --check lib/upload.js && node --check lib/session-store.js && node --test"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "@vercel/blob": "^3.0.0",
     "ejs": "^3.1.10",
     "express": "^4.21.0",
     "express-session": "^1.18.1",
