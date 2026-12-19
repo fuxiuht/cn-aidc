@@ -2,21 +2,40 @@ const express = require('express');
 const path = require('path');
 const session = require('express-session');
 const { db } = require('./db');
+const { createSessionStore } = require('./lib/session-store');
 
 const app = express();
 const PORT = 3000;
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
+app.set('trust proxy', 1);
 
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
+
+app.use(async (req, res, next) => {
+  try {
+    await db.init();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.use(session({
-  secret: 'zhisuan-aidc-2026',
+  secret: process.env.SESSION_SECRET || 'zhisuan-aidc-2026',
   resave: false,
   saveUninitialized: false,
-  cookie: { maxAge: 24 * 60 * 60 * 1000 }
+  store: createSessionStore(db),
+  proxy: true,
+  cookie: {
+    maxAge: 24 * 60 * 60 * 1000,
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: Boolean(process.env.VERCEL)
+  }
 }));
 
 app.locals.publishTime = function publishTime(item, len) {
@@ -29,10 +48,14 @@ app.use((req, res, next) => {
   next();
 });
 
+function asyncHandler(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
 // Sitemap
-app.get('/sitemap.xml', (req, res) => {
-  const articles = db.prepare("SELECT id, updated_at FROM articles WHERE status='published' ORDER BY updated_at DESC").all();
-  const categories = db.prepare('SELECT id FROM categories').all();
+app.get('/sitemap.xml', asyncHandler(async (req, res) => {
+  const articles = await db.prepare("SELECT id, updated_at FROM articles WHERE status='published' ORDER BY updated_at DESC").all();
+  const categories = await db.prepare('SELECT id FROM categories').all();
 
   let xml = '<?xml version="1.0" encoding="UTF-8"?>\n';
   xml += '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n';
@@ -50,7 +73,7 @@ app.get('/sitemap.xml', (req, res) => {
   xml += '</urlset>';
   res.set('Content-Type', 'application/xml');
   res.send(xml);
-});
+}));
 
 const indexRoutes = require('./routes/index');
 const adminRoutes = require('./routes/admin');
@@ -60,6 +83,12 @@ app.use('/admin', adminRoutes);
 
 app.use((req, res) => {
   res.status(404).render('404');
+});
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  if (res.headersSent) return next(err);
+  res.status(500).send('服务器错误');
 });
 
 // Vercel export

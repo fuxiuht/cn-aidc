@@ -19,7 +19,7 @@ test('发布时间解析接受 datetime-local，并拒绝非法日期', () => {
   assert.strictEqual(toDatetimeLocal('2026-04-20 10:00:00'), '2026-04-20T10:00');
 });
 
-test('没有 published_at 的历史文章回退到 created_at，并参与排序', () => {
+test('没有 published_at 的历史文章回退到 created_at，并参与排序', async () => {
   store.articles.push({
     id: 900,
     title: '历史文章',
@@ -37,11 +37,11 @@ test('没有 published_at 的历史文章回退到 created_at，并参与排序'
   });
 
   try {
-    const row = db.prepare('SELECT * FROM articles WHERE id = ?').get('900');
+    const row = await db.prepare('SELECT * FROM articles WHERE id = ?').get('900');
     assert.strictEqual(row.published_at, '2020-01-02 08:30:00');
     assert.strictEqual(publishTimeOf({ created_at: '2020-01-02 08:30:00' }), '2020-01-02 08:30:00');
 
-    const oldest = db.prepare(`
+    const oldest = await db.prepare(`
       SELECT id FROM articles
       WHERE status = 'published'
       ORDER BY published_at ASC LIMIT 1
@@ -52,30 +52,30 @@ test('没有 published_at 的历史文章回退到 created_at，并参与排序'
   }
 });
 
-test('修改发布时间会改变前台倒序，且不改创建时间', () => {
+test('修改发布时间会改变前台倒序，且不改创建时间', async () => {
   const article = store.articles.find((item) => item.id === 8);
   const snapshot = { ...article };
-  const update = `UPDATE articles SET title=?, content=?, summary=?, cover_image=?, category_id=?, status=?, tags=?, is_featured=?, is_hot=?, published_at=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`;
+  const update = `UPDATE articles SET title=?, content=?, summary=?, cover_image=?, category_id=?, status=?, tags=?, is_featured=?, is_hot=?, published_at=?, updated_at=? WHERE id=?`;
 
   try {
-    db.prepare(update).run(
+    await db.prepare(update).run(
       article.title, article.content, article.summary, article.cover_image,
       article.category_id, article.status, article.tags, article.is_featured, article.is_hot,
-      '2026-12-01T09:30', article.id
+      '2026-12-01T09:30', '2026-12-01 09:31:00', article.id
     );
-    const saved = db.prepare('SELECT * FROM articles WHERE id = ?').get(8);
+    const saved = await db.prepare('SELECT * FROM articles WHERE id = ?').get(8);
     assert.strictEqual(saved.published_at, '2026-12-01 09:30:00');
     assert.strictEqual(saved.created_at, '2026-03-28 10:00:00');
 
-    db.prepare(update).run(
+    await db.prepare(update).run(
       article.title, article.content, article.summary, article.cover_image,
       article.category_id, article.status, article.tags, article.is_featured, article.is_hot,
-      '不是时间', article.id
+      '不是时间', '2026-12-01 09:32:00', article.id
     );
-    const kept = db.prepare('SELECT * FROM articles WHERE id = ?').get(8);
+    const kept = await db.prepare('SELECT * FROM articles WHERE id = ?').get(8);
     assert.strictEqual(kept.published_at, '2026-12-01 09:30:00');
 
-    const home = db.prepare(`
+    const home = await db.prepare(`
       SELECT a.id, a.published_at, c.name as category_name
       FROM articles a
       LEFT JOIN categories c ON a.category_id = c.id
@@ -85,7 +85,7 @@ test('修改发布时间会改变前台倒序，且不改创建时间', () => {
     `).all(12, 0);
     assert.strictEqual(home[0].id, 8);
 
-    const prev = db.prepare(`
+    const prev = await db.prepare(`
       SELECT id FROM articles
       WHERE status = 'published' AND published_at > ? AND id != ?
       ORDER BY published_at ASC LIMIT 1
